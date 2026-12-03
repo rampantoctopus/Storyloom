@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8"><link rel="stylesheet" href="styles.css"></head>
+<body>
+<header><h2>RuffCut</h2><p>Your story, first cut.</p></header>
+<nav><sp-button id="chatTab" variant="primary">Chat</sp-button><sp-button id="cutTab" variant="secondary">Cutlist</sp-button><sp-button id="settingsTab" variant="secondary">Connection</sp-button></nav>
+<main id="workspace">
+<section id="settingsPage" class="page">
+  <h3>Local bridge</h3><p>Start the Python server, then import its pairing file. Credentials stay on this computer.</p>
+  <sp-button id="pair" variant="primary">Import pairing file</sp-button>
+  <sp-button id="connect" variant="secondary">Test connection</sp-button>
+  <p id="connection">Not connected</p>
+  <h3>ChatGPT connection</h3><p>Automate chat and cutlists inside Premiere. Sign in once in the bridge browser, then keep it open in the background.</p>
+  <sp-button id="automate" variant="cta">Enable automatic ChatGPT</sp-button>
+  <sp-button id="browser" variant="secondary">Open login window</sp-button>
+  <p id="automationStatus">Browser automation is experimental. Login challenges require your attention.</p>
+</section>
+<section id="chatPage" class="page hidden">
+  <sp-button id="analyze" variant="cta">Analyze Timeline</sp-button>
+  <p id="analysis">Open an interview sequence with transcribed source clips.</p>
+  <label for="runtime">Target runtime (seconds)</label><input id="runtime" type="number" min="1" max="7200" value="60">
+  <label for="platform">Platform / format</label><input id="platform" value="TikTok">
+  <div id="messages" class="messages"></div>
+  <label for="prompt">Your video goals</label><textarea id="prompt" rows="3" placeholder="Who is this for, and what should they take away?"></textarea>
+  <div class="actions"><sp-button id="send" variant="cta">Send</sp-button>
+  <sp-button id="draft" variant="secondary">Draft cutlist</sp-button></div>
+  <div id="handoff" class="hidden">
+    <p>Manual mode: copy this prompt into ChatGPT. Paste its JSON reply below.</p>
+    <textarea id="exportPrompt" rows="5" readonly></textarea>
+    <textarea id="reply" rows="5" placeholder="Paste the full JSON reply"></textarea>
+    <sp-button id="importReply" variant="primary">Import reply</sp-button>
+  </div>
+</section>
+<section id="cutPage" class="page hidden">
+  <h3>Suggested script</h3><p id="summary">No cutlist yet.</p><div id="cuts"></div>
+  <p>Builds a new sequence from source media, starting on V1/A1. Review every selected quote first.</p>
+  <sp-button id="assemble" variant="cta" disabled>Assemble rough cut</sp-button>
+  <sp-button id="export" variant="secondary">Export cutlist JSON</sp-button>
+</section>
+</main>
+<footer id="status" role="status">Connect the local bridge to begin.</footer>
+<script src="index.js"></script>
+</body>
+</html>

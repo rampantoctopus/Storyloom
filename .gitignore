@@ -2,8 +2,12 @@
 __pycache__/
 .pytest_cache/
 .env
+.env.*
 *.pyc
 ruffcut-pairing.json
+*.project.json
+*.storyloom-transcript.json
+*.work/
 
 .DS_Store
 /native/build/

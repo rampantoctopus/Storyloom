@@ -6,12 +6,16 @@ import sys
 from fastapi import HTTPException
 
 from .nle_xml import TimelineStep, rough_cut_xml
+from .script_docx import ScriptDocument, script_docx
 from .standalone import SavedSource, restore_clip
 
 
 def main():
     try:
         request = json.load(sys.stdin)
+        if sys.argv[1:] == ["docx"]:
+            sys.stdout.buffer.write(script_docx(ScriptDocument(**request)))
+            return
         by_key = {source["key"]: source for source in request["sources"]}
         steps = [TimelineStep(**step) for step in request["steps"]]
         sources = {}

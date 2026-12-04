@@ -15,6 +15,9 @@ class TimelineStep(BaseModel):
     end: Optional[float] = None
     seconds: float = 0
     cue: str = ""
+    cut_in: bool = False
+    cut_out: bool = False
+    paper_edit: str = ""
 
 
 def node(parent, tag, value=None, **attributes):
@@ -24,7 +27,7 @@ def node(parent, tag, value=None, **attributes):
     return element
 
 
-def rough_cut_xml(sources: dict[str, tuple[Path, dict]], steps: list[TimelineStep]) -> str:
+def rough_cut_xml(sources: dict[str, tuple[Path, dict]], steps: list[TimelineStep], title: str = "Storyloom Rough Cut") -> str:
     if not sources:
         raise ValueError("Add a recorded bite before exporting a timeline.")
     _, sequence_info = next(iter(sources.values()))
@@ -76,13 +79,17 @@ def rough_cut_xml(sources: dict[str, tuple[Path, dict]], steps: list[TimelineSte
     edits = []
     markers = []
     position = 0
+    previous_step = None
     for step in steps:
         if step.start is None and step.end is None:
             if not isfinite(step.seconds) or step.seconds < 0:
                 raise ValueError("A cue has an invalid duration.")
             length = max(1, round(step.seconds * fps)) if step.seconds else 0
-            markers.append((position, length, step.cue))
+            markers.append((position, length, "Insert scene", step.cue))
+            if step.paper_edit:
+                markers.append((position, 0, "Paper edit", step.paper_edit))
             position += length
+            previous_step = None
             continue
         if step.clip_id not in sources:
             raise ValueError("A bite has no linked source.")
@@ -93,16 +100,40 @@ def rough_cut_xml(sources: dict[str, tuple[Path, dict]], steps: list[TimelineSte
             raise ValueError("A bite falls outside the source clip.")
         first = floor(step.start * fps + 1e-6)
         last = min(source_duration, ceil(step.end * fps - 1e-6))
+        # A frame that overlaps a removed word must stay out of the exported edit.
+        if step.cut_in:
+            first = ceil(step.start * fps - 1e-6)
+        if step.cut_out:
+            last = min(source_duration, floor(step.end * fps + 1e-6))
         if last <= first:
+            if step.cut_in or step.cut_out:
+                continue
             raise ValueError("A bite has no source frames.")
+        if previous_step is not None and edits:
+            previous = previous_step
+            if (not previous.cut_out and not step.cut_in and previous.clip_id == step.clip_id and previous.end is not None
+                    and abs(previous.end - step.start) <= 1e-6):
+                key, previous_position, previous_first, previous_last = edits[-1]
+                # A shared source boundary needs one frame index for both edits.
+                lower = max(first, previous_first + 1)
+                upper = min(previous_last, last - 1)
+                if lower > upper:
+                    raise ValueError("Two adjacent bites are too short for a separate frame-aligned cut.")
+                boundary = max(lower, min(upper, round(step.start * fps)))
+                edits[-1] = (key, previous_position, previous_first, boundary)
+                position = previous_position + boundary - previous_first
+                first = boundary
+        if step.paper_edit:
+            markers.append((position, 0, "Paper edit", step.paper_edit))
         edits.append((step.clip_id, position, first, last))
         position += last - first
+        previous_step = step
     if not edits:
         raise ValueError("Add a recorded bite before exporting a timeline.")
 
     root = ET.Element("xmeml", version="4")
     sequence = node(root, "sequence", id="storyloom-sequence")
-    node(sequence, "name", "Storyloom Rough Cut")
+    node(sequence, "name", title)
     node(sequence, "duration", position)
     rate(sequence)
     timecode(sequence, None)
@@ -154,9 +185,9 @@ def rough_cut_xml(sources: dict[str, tuple[Path, dict]], steps: list[TimelineSte
                 node(link, "trackindex", linked_channel or 1)
                 node(link, "clipindex", track_counts[linked_channel])
 
-    for start, length, cue in markers:
+    for start, length, name, cue in markers:
         marker = node(sequence, "marker")
-        node(marker, "name", "Insert scene")
+        node(marker, "name", name)
         # XML 1.0 prohibits most control characters, including those pasted into edited cues.
         node(marker, "comment", re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", cue))
         node(marker, "in", start)

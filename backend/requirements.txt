@@ -4,3 +4,4 @@ pydantic>=2.10,<3
 httpx>=0.28,<1
 playwright>=1.50,<2
 pytest>=8,<9
+PyJWT[crypto]>=2.10,<3

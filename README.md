@@ -1,3 +1,13 @@
+# Storyloom
+
+An open-source macOS story-development and paper-editing app by RampantOctopus. Storyloom is licensed under **GPL-3.0-only**; see [LICENSE](LICENSE). Third-party components and service marks retain their own terms; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+The standalone app is the current product. See [native/README.md](native/README.md) for building, project storage, AI connections, editing, and the portable work-Mac plan. Build with `native/build.sh` and open `native/build/Storyloom.app`.
+
+The following imported notes describe the earlier Premiere prototype and its separate backend. They do not describe the standalone editor’s current UI or authentication.
+
+---
+
 # RuffCut
 
 RuffCut is an original Premiere Pro UXP developer prototype: analyze transcribed interview footage, discuss the story in a panel, review a suggested script, and build a new rough-cut sequence from source media.

@@ -10,6 +10,15 @@ struct Source: Codable, Identifiable {
     var timecode: String?
     var size: Int?
 
+    var frameRateLabel: String {
+        let parts = frame_rate.split(separator: "/")
+        if parts.count == 2, let numerator = Double(parts[0]),
+           let denominator = Double(parts[1]), denominator > 0 {
+            return (numerator / denominator).formatted(.number.precision(.fractionLength(0...3))) + " fps"
+        }
+        return frame_rate + " fps"
+    }
+
     var url: URL? {
         guard let path, path.hasPrefix("/") else { return nil }
         return URL(fileURLWithPath: path)
@@ -23,10 +32,40 @@ struct Source: Codable, Identifiable {
 }
 
 struct Line: Decodable {
+    var speaker: String? = nil
     let sourceKey: String?
     let text: String
     let start: Double
     let end: Double
+}
+
+struct PaperStrike: Decodable {
+    let start: Int
+    let end: Int
+}
+
+struct StruckText: Decodable {
+    let text: String
+}
+
+struct WordCut: Decodable {
+    let text: String?
+    let sourceKey: String
+    let start: Double
+    let end: Double
+}
+
+private struct WordScript: Encodable {
+    struct Run: Encodable {
+        var text: String
+        var strike = false
+    }
+    struct Row: Encodable {
+        let video: String
+        let audio_runs: [[Run]]
+    }
+    let title: String
+    let rows: [Row]
 }
 
 struct Card: Decodable {
@@ -36,6 +75,86 @@ struct Card: Decodable {
     let seconds: Double?
     let unresolved: Bool?
     let media: LegacyMedia?
+    let cuts: [WordCut]?
+    let paperStrikes: [PaperStrike]?
+    let struckText: [StruckText]?
+
+    private var validPaperStrikes: [PaperStrike] {
+        let length = audio.utf16.count
+        return (paperStrikes ?? []).filter { $0.start >= 0 && $0.end > $0.start && $0.end <= length }
+            .sorted { $0.start < $1.start }
+    }
+
+    private var paperEditNote: String {
+        let text = audio as NSString
+        let quotes = validPaperStrikes.map {
+            "“" + text.substring(with: NSRange(location: $0.start, length: $0.end - $0.start)) + "”"
+        }
+        return quotes.isEmpty ? "" : "Proposed cut. Review this card and remove the struck wording: " + quotes.joined(separator: ", ")
+    }
+
+    fileprivate func wordAudioRuns() -> [WordScript.Run] {
+        let text = audio as NSString
+        var runs: [WordScript.Run] = []
+        var cursor = 0
+        for range in validPaperStrikes {
+            let start = max(cursor, range.start)
+            guard range.end > start else { continue }
+            if start > cursor {
+                runs.append(.init(text: text.substring(with: NSRange(location: cursor, length: start - cursor))))
+            }
+            runs.append(.init(text: text.substring(with: NSRange(location: start, length: range.end - start)), strike: true))
+            cursor = range.end
+        }
+        if cursor < text.length { runs.append(.init(text: text.substring(from: cursor))) }
+        for word in struckText?.map(\.text) ?? (cuts ?? []).compactMap(\.text) {
+            runs.append(.init(text: " "))
+            runs.append(.init(text: word, strike: true))
+        }
+        return runs
+    }
+
+    func steps(at index: Int, includeUntimed: Bool) throws -> [Step] {
+        if unresolved == true { throw StoryloomError("Card \(index + 1) has missing source lines.") }
+        if sources.isEmpty {
+            let duration = seconds ?? 0
+            guard duration.isFinite, duration >= 0 else { throw StoryloomError("Invalid cue duration.") }
+            guard duration > 0 || includeUntimed else { return [] }
+            let cue = [video, audio].first { !$0.isEmpty } ?? "Unrecorded cue"
+            return [Step(seconds: duration, cue: cue, card: index, paper_edit: paperEditNote)]
+        }
+
+        var steps: [Step] = []
+        for line in sources where line.end > line.start {
+            guard line.start >= 0, let key = line.sourceKey else {
+                throw StoryloomError("Relink the source for card \(index + 1).")
+            }
+            var ranges = [(line.start, line.end)]
+            let sourceCuts = (cuts ?? []).filter { $0.sourceKey == key }
+            for cut in sourceCuts {
+                guard cut.start.isFinite, cut.end.isFinite, cut.start >= 0, cut.end > cut.start else {
+                    throw StoryloomError("Card \(index + 1) has an invalid word cut.")
+                }
+                ranges = ranges.flatMap { start, end -> [(Double, Double)] in
+                    if cut.end <= start || cut.start >= end { return [(start, end)] }
+                    return [(start, min(end, cut.start)), (max(start, cut.end), end)].filter { $0.1 > $0.0 }
+                }
+            }
+            for (start, end) in ranges {
+                let cutIn = sourceCuts.contains { abs($0.end - start) < 0.000001 }
+                let cutOut = sourceCuts.contains { abs($0.start - end) < 0.000001 }
+                if let last = steps.indices.last, steps[last].clip_id == key,
+                   let previousEnd = steps[last].end, !steps[last].cut_out, !cutIn, abs(start - previousEnd) < 0.000001 {
+                    steps[last].end = end
+                    steps[last].cut_out = cutOut
+                } else {
+                    steps.append(Step(clip_id: key, start: start, end: end, card: index, cut_in: cutIn, cut_out: cutOut))
+                }
+            }
+        }
+        if !steps.isEmpty { steps[0].paper_edit = paperEditNote }
+        return steps
+    }
 }
 
 struct LegacyMedia: Decodable {
@@ -51,6 +170,14 @@ struct Step: Encodable {
     var seconds: Double = 0
     var cue = ""
     var card: Int
+    var cut_in = false
+    var cut_out = false
+    var paper_edit = ""
+
+    var duration: Double {
+        if let start, let end { return end - start }
+        return seconds
+    }
 }
 
 struct CutProject: Decodable {
@@ -83,7 +210,7 @@ struct CutProject: Decodable {
                 if card.media?.name == source.name && card.media?.frameRate == source.frame_rate &&
                     card.media?.timecode == source.timecode {
                     updated.sources = card.sources.map {
-                        Line(sourceKey: source.key, text: $0.text, start: $0.start, end: $0.end)
+                        Line(speaker: $0.speaker, sourceKey: source.key, text: $0.text, start: $0.start, end: $0.end)
                     }
                 }
                 return updated
@@ -94,35 +221,23 @@ struct CutProject: Decodable {
         default:
             throw StoryloomError("This project version is unsupported.")
         }
-        guard !sources.isEmpty, Set(sources.map(\.id)).count == sources.count else {
+        guard Set(sources.map(\.id)).count == sources.count else {
             throw StoryloomError("The project must contain uniquely identified sources.")
         }
     }
 
-    func steps(includeUntimed: Bool) throws -> [Step] {
+    func steps(includeUntimed: Bool, from firstCard: Int = 0) throws -> [Step] {
         var steps: [Step] = []
-        for (index, card) in cards.enumerated() {
-            if card.unresolved == true { throw StoryloomError("Card \(index + 1) has missing source lines.") }
-            if card.sources.isEmpty {
-                let seconds = card.seconds ?? 0
-                guard seconds.isFinite, seconds >= 0 else { throw StoryloomError("Invalid cue duration.") }
-                if seconds > 0 || includeUntimed {
-                    let cue = [card.video, card.audio].first { !$0.isEmpty } ?? "Unrecorded cue"
-                    steps.append(Step(seconds: seconds, cue: cue, card: index))
-                }
-                continue
-            }
-            for line in card.sources where line.end > line.start {
-                guard line.start >= 0, let source = sources.first(where: { $0.key == line.sourceKey }), source.online else {
+        let sourcesByKey = Dictionary(uniqueKeysWithValues: sources.map { ($0.key, $0) })
+        var checked = Set<String>()
+        for (index, card) in cards.enumerated().dropFirst(max(0, firstCard)) {
+            let cardSteps = try card.steps(at: index, includeUntimed: includeUntimed)
+            for key in cardSteps.compactMap(\.clip_id) where checked.insert(key).inserted {
+                guard sourcesByKey[key]?.online == true else {
                     throw StoryloomError("Relink the source for card \(index + 1).")
                 }
-                if let last = steps.indices.last, steps[last].card == index, steps[last].clip_id == source.key,
-                   let end = steps[last].end, abs(line.start - end) < 0.025 {
-                    steps[last].end = line.end
-                } else {
-                    steps.append(Step(clip_id: source.key, start: line.start, end: line.end, card: index))
-                }
             }
+            steps.append(contentsOf: cardSteps)
         }
         return steps
     }
@@ -133,42 +248,76 @@ struct StoryloomError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
-enum XMLExport {
+enum ProjectExport {
     private struct Request: Encodable {
         let sources: [Source]
         let steps: [Step]
     }
 
-    static func data(project: CutProject) throws -> Data {
+
+    static func xml(project: CutProject) throws -> Data {
         let steps = try project.steps(includeUntimed: true)
         let keys = Set(steps.compactMap(\.clip_id))
+        return try render(Request(sources: project.sources.filter { keys.contains($0.key) }, steps: steps))
+    }
+
+    static func word(project: CutProject) throws -> Data {
+        let names = Dictionary(uniqueKeysWithValues: project.sources.map { ($0.key, $0.name) })
+        let rows = project.cards.enumerated().map { index, card in
+            let speakers = card.sources.reduce(into: [String]()) { labels, line in
+                let value = line.speaker?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let speaker = value.isEmpty ? "Unknown speaker" : value
+                if labels.last != speaker { labels.append(speaker) }
+            }
+            var audio: [[WordScript.Run]] = speakers.isEmpty ? [] : [[.init(text: speakers.joined(separator: " → "))]]
+            let spoken = card.wordAudioRuns()
+            if !spoken.isEmpty { audio.append(spoken) }
+            if let timing = try? card.steps(at: index, includeUntimed: false) {
+                for step in timing {
+                    if let key = step.clip_id, let start = step.start, let end = step.end {
+                        let range = String(format: "%.3f–%.3f s from clip start", start, end)
+                        audio.append([.init(text: "\(names[key] ?? "Missing source") · \(range)")])
+                    } else {
+                        audio.append([.init(text: "Cue · \(step.seconds.formatted()) s")])
+                    }
+                }
+            } else {
+                audio.append([.init(text: "Timing unavailable")])
+            }
+            return WordScript.Row(video: card.video, audio_runs: audio)
+        }
+        return try render(WordScript(title: "Storyloom — Two-column script", rows: rows), arguments: ["docx"])
+    }
+
+    private static func render(_ request: some Encodable, arguments: [String] = []) throws -> Data {
         guard let resources = Bundle.main.resourceURL,
               let interpreter = Bundle.main.object(forInfoDictionaryKey: "StoryloomPython") as? String else {
-            throw StoryloomError("The local XML exporter has not been configured.")
+            throw StoryloomError("The local exporter has not been configured.")
         }
-        let input = try JSONEncoder().encode(Request(sources: project.sources.filter { keys.contains($0.key) }, steps: steps))
+        let input = try JSONEncoder().encode(request)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         let inputURL = directory.appendingPathComponent("request.json")
+        let outputURL = directory.appendingPathComponent("export")
         let errorURL = directory.appendingPathComponent("error.txt")
         try input.write(to: inputURL)
+        try Data().write(to: outputURL)
         try Data().write(to: errorURL)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: interpreter)
-        process.arguments = ["-B", "-m", "backend.native_export"]
+        process.arguments = ["-B", "-m", "backend.native_export"] + arguments
         process.currentDirectoryURL = resources
         process.standardInput = try FileHandle(forReadingFrom: inputURL)
+        process.standardOutput = try FileHandle(forWritingTo: outputURL)
         process.standardError = try FileHandle(forWritingTo: errorURL)
-        let output = Pipe()
-        process.standardOutput = output
         try process.run()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             let error = try? String(contentsOf: errorURL, encoding: .utf8)
-            throw StoryloomError(error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "XML export failed.")
+            let message = error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            throw StoryloomError(message.isEmpty ? "Export failed." : message)
         }
-        return data
+        return try Data(contentsOf: outputURL)
     }
 }

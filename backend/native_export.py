@@ -1,0 +1,29 @@
+"""Export a native Storyloom preview using the prototype's XML writer."""
+import json
+from pathlib import Path
+import sys
+
+from fastapi import HTTPException
+
+from .nle_xml import TimelineStep, rough_cut_xml
+from .standalone import SavedSource, restore_clip
+
+
+def main():
+    try:
+        request = json.load(sys.stdin)
+        by_key = {source["key"]: source for source in request["sources"]}
+        steps = [TimelineStep(**step) for step in request["steps"]]
+        sources = {}
+        for key in dict.fromkeys(step.clip_id for step in steps if step.clip_id):
+            source = by_key[key]
+            expected = SavedSource(**source)
+            path = Path(expected.path or "")
+            sources[key] = (path, restore_clip(path, expected, allow_renamed=True))
+        sys.stdout.write(rough_cut_xml(sources, steps))
+    except (HTTPException, ValueError, KeyError, OSError) as error:
+        sys.exit(str(error.detail if isinstance(error, HTTPException) else error))
+
+
+if __name__ == "__main__":
+    main()

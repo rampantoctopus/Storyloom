@@ -4,3 +4,6 @@ __pycache__/
 .env
 *.pyc
 ruffcut-pairing.json
+
+.DS_Store
+/native/build/

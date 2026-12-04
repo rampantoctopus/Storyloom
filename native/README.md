@@ -30,25 +30,17 @@ native/build/Storyloom.app/Contents/MacOS/Storyloom --export input.project.json 
 native/build/Storyloom.app/Contents/MacOS/Storyloom --export-docx input.project.json output.docx
 ```
 
-## Design pass — December 4, 2026
+## Editor and viewer
 
-The editor has Sources, Find the story, and Script & review, plus a separate blue Selects reel workspace. The script and persistent Viewer share one screen, with Play/Pause/Stop and previous/next-card controls. Opening a saved project goes directly to Script when it has a draft, otherwise Sources. Story suggestions and raw transcript export stay collapsed until needed. The script uses a light reading surface inside the dark application shell; The two-column script has a drag handle, small move arrows, and a Tape control on each row. Each card can be auditioned directly or matched into surrounding source transcript passages; those passages can be added before or after the card.
+The editor has Sources, Find the story, and Script & review, plus a separate blue Selects reel workspace. The script and persistent Viewer share one screen, with Play/Pause/Stop and previous/next-card controls. Opening a saved project goes directly to Script when it has a draft, otherwise Sources. Story suggestions and raw transcript export stay collapsed until needed. The two-column script has a drag handle, small move arrows, and a Tape control on each row. Each card can be auditioned directly or matched into surrounding source transcript passages; those passages can be added before or after the card.
 
 ## Portable build plan
 
-The current `native/build/Storyloom.app` is a local development build, **not portable yet**. Its Python interpreter is configured with an absolute workspace path. That interpreter uses the Python framework inside Xcode. The backend also uses Homebrew FFmpeg and FFprobe. Copying this app alone to another Mac will not work.
+The current `native/build/Storyloom.app` is a local development build. It uses the build Mac’s Python interpreter, Homebrew FFmpeg, and FFprobe. To test on another Apple silicon Mac now, follow the build steps on that Mac.
 
-Next packaging milestone, after local UX acceptance:
+A portable build will need a bundled Python runtime, FFmpeg, FFprobe, the Nemotron runtime and models, and their license notices. It will use bundle-relative paths for the editor and batch exporters. Test the packaged app on a second Mac by relinking media, transcribing, saving and reopening a project, and exporting both Word and timeline XML.
 
-1. Bundle the required tools for Apple silicon. Keep the macOS 14 deployment target where the bundled dependencies support it. Verify the package on a second Mac before distribution. An Intel build would need compatible media tools and a speech runtime.
-2. Bundle a relocatable Python runtime and only the backend’s runtime dependencies (FastAPI, Uvicorn, Pydantic, HTTPX, PyJWT, cryptography and their dependencies). Exclude test tools and the unrelated Premiere/Playwright server dependencies. Use bundle-relative paths in both the editor backend launcher and native batch exporter.
-3. Bundle FFmpeg, FFprobe and their non-system libraries. The current Homebrew executables link to `/opt/homebrew` libraries, so copying the executables alone is insufficient. Audit and rewrite library paths recursively, or use a deliberately self-contained tool build. Include applicable third-party license notices with the selected binaries.
-4. Retain the packaged NeMo Speech runtime and both Nemotron models with their notices. Verify the app-relative paths after packaging. Keep user settings and working data outside the bundle. Do not include login sessions, API keys, local projects or media.
-5. Keep direct ChatGPT sign-in and manual handoff usable without developer tools. Build/sign the native Keychain helper along with the app and include the OpenAI sign-in mark attribution. Local model mode needs a reachable model server; Claude Code mode remains optional and needs its own installation/sign-in. Neither is required to open projects, edit, play source clips or export.
-6. Produce an ad-hoc signed ZIP for the first work test, with no Developer ID signing or notarization milestone required yet. Verify all nested executables and the final app signature after packaging.
-7. Test a copy at a path containing spaces, with the original workspace and developer-tool paths unavailable. Open a project, relink a work-machine clip, transcribe a short range, save/reopen, play the draft, export Word and timeline XML, and exercise the native script-preview exporter. Confirm no requests go to an external AI provider unless the user chooses a workflow that sends them.
-
-Project files store source-media paths; the work Mac will need the source clips and may require relinking. Media is not implicitly copied into the app or project file. This milestone prepares a portable app; a media-collecting project package is separate work.
+Project files store source-media paths. When you move a project to another Mac, bring the source clips separately and relink them in **Sources** as needed.
 
 ## Project storage and saves
 
@@ -62,7 +54,7 @@ Storyloom does not create persistent transcription/media caches in Library. It u
 
 ## Transcription, duration and word editing
 
-Audio preparation shows measured progress. The progress bar stays active while Nemotron transcribes and groups speakers, since the CLI has no per-clip percentage. Cancel stops the subprocess and cleans its scratch folder. Completed transcription saves into the project and offers **Find the story**. Existing transcripts stay readable and do not need to be regenerated.
+**Transcribe locally** uses Nemotron 3.5 ASR and Nemotron 3 Diarization for English speech and timestamped speaker groups. Audio preparation shows measured progress. The progress bar stays active while Nemotron transcribes and groups speakers, since the CLI has no per-clip percentage. Cancel stops the subprocess and cleans its scratch folder. Completed transcription saves into the project and offers **Find the story**. Existing transcripts stay readable and do not need to be regenerated.
 
 In **Sources**, expand **Review speakers** to see the voice groups. Storyloom proposes names locally when a group contains a clear self-introduction. **Suggest names from context** uses the selected AI provider after you approve sharing the included transcript. Review the cited lines before applying a suggestion. Click a speaker chip in Sources or the script to enter a name or pick one you already use. Apply it to that voice in the current source, correct a single passage, or rename a confirmed name across the project. Voice groups are local to each transcription. Use the same confirmed name across clips to link an interviewee in the script and speaking-time totals.
 
@@ -78,7 +70,7 @@ The provider uses only `https://api.openai.com/v1/models` and `/v1/responses` fo
 
 Canonical sources checked December 4, 2026: [sign-in](https://developers.openai.com/siwc/token-sharing-open-source/sign-in), [models and inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference), [preview limits](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations), [accounts and refresh](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions), [errors](https://developers.openai.com/siwc/token-sharing-open-source/errors-and-recovery), and [UI guidelines](https://developers.openai.com/siwc/ui-ux-guidelines).
 
-The local app is implemented and covered by mocked protocol tests; successful live consent, model discovery and inference require the user’s own sign-in and remain a separate acceptance check until actually observed.
+Automated protocol tests use mocked responses. To exercise live account consent, model discovery, and inference, connect an account in **AI workflow**.
 
 ## Selects reel and ReVox suggestions
 
@@ -86,7 +78,8 @@ The blue **Selects reel** tab collects potentially useful bites independently of
 
 The gallery auditions bites in the same Viewer, supports inclusion/exclusion and source/suggested/custom ordering, and can add a bite to the story script. **Export selects XML** creates a separate file and a sequence named `Storyloom Selects`; File → Export includes the same action. The reel, inclusion flags, ordering and reasons are embedded in the project file. Source media remains linked.
 
-ReVox appears only as an editorial suggestion and website link for sticky audio situations. Written changes, speech splices and uncertain transcript words are review cues, not claims that Storyloom detected an audio defect. Editors should check the original recording first; ReVox may be useful for separating speakers or generating a replacement word or take. Storyloom does not transfer media, launch or automate ReVox, or build a repair workflow. ReVox’s current local README documents two-speaker separation, experimental three-speaker separation, and word/take generation from voice references.
+Review written changes, speech splices, and uncertain words against the original recording. Storyloom links to ReVox as an optional editorial resource for difficult audio.
+
 
 ## Editing approach / radio cut
 

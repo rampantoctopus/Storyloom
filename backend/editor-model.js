@@ -214,6 +214,69 @@
     return {sources: cited, audio: cited.map(line => line.text).join(' '),
       review: 'Review this trim. Storyloom used the full cited passages because the proposed wording and word ranges disagreed.'}
   }
+  function premierePassages(document) {
+    const speakers = new Map()
+    const speakerFor = id => {
+      if (typeof id !== 'string' || !id) return {}
+      if (!speakers.has(id)) {
+        const number = speakers.size + 1
+        speakers.set(id, {speaker: '', speaker_group: 'premiere:' + number, speaker_number: number})
+      }
+      return speakers.get(id)
+    }
+    for (const entry of document.speakers) {
+      const speaker = speakerFor(entry?.id)
+      const name = typeof entry?.name === 'string' ? entry.name.trim() : ''
+      if (name && !/^(?:speaker[\s_-]*\d+|unknown(?: speaker)?)$/i.test(name)) speaker.speaker = name
+    }
+
+    const passages = []
+    for (const segment of document.segments) {
+      if (!segment || !Array.isArray(segment.words) || !Number.isFinite(segment.start) ||
+          !Number.isFinite(segment.duration) || segment.start < 0 || segment.duration < 0) {
+        throw new Error('The Premiere transcript contains an invalid source segment.')
+      }
+      const speaker = speakerFor(segment.speaker)
+      let group = []
+      const flush = () => {
+        if (!group.length) return
+        const start = group[0].start
+        const end = group.reduce((last, word) => Math.max(last, word.end), start)
+        if (end <= start) {
+          throw new Error('A Premiere transcript passage is missing source timings.')
+        }
+        let offset = 0
+        const low_confidence = group.flatMap(word => {
+          const range = {start: offset, end: offset + word.text.length}
+          offset = range.end + 1
+          return Number.isFinite(word.confidence) && word.confidence < .5 ? [range] : []
+        })
+        passages.push({...speaker, start, end, text: group.map(word => word.text).join(' '),
+          words: group.filter(word => word.end > word.start).map(({text, start, end}) => ({text, start, end})),
+          low_confidence})
+        group = []
+      }
+      for (const word of segment.words) {
+        if (!word || typeof word.text !== 'string') throw new Error('The Premiere transcript contains an invalid word.')
+        const text = normalize(word.text)
+        if (text) {
+          const {start, duration, confidence} = word
+          const end = start + duration
+          if (!Number.isFinite(start) || !Number.isFinite(duration) || !Number.isFinite(end) ||
+              duration < 0 || start < 0 ||
+              (group.length && start < group.at(-1).start)) {
+            throw new Error('The Premiere transcript has invalid or out-of-order word timings.')
+          }
+          if (group.length && (start - group.at(-1).end > 1.5 || start - group[0].start >= 18)) flush()
+          group.push({text, start, end, confidence})
+        }
+        if (word.eos === true) flush()
+      }
+      flush()
+    }
+    return passages
+  }
+
   function readTranscript(text, name, source) {
     let passages, track, media
     text = text.replace(/^\uFEFF/, '')
@@ -238,17 +301,24 @@
       })
     } else {
       const document = JSON.parse(text.replace(/^\uFEFF/, ''))
-      if (document?.format !== 'storyloom-transcript' || document.version !== 1 ||
-          !Array.isArray(document.passages)) throw new Error('Choose a plain text, SRT, WebVTT, or Storyloom transcript JSON file.')
-      media = document.source
-      if (!media || !Number.isFinite(media.duration) || media.duration < 0 ||
-          (source && !media.transcriptOnly && (Math.abs(media.duration - source.duration) > .05 ||
-          media.frame_rate !== source.frame_rate || (media.timecode ?? null) !== (source.timecode ?? null) ||
-          (media.size != null && source.size != null && media.size !== source.size)))) {
-        throw new Error('This transcript describes a different source clip.')
+      if (Array.isArray(document?.segments) && Array.isArray(document.speakers) &&
+          typeof document.language === 'string' && !document.format) {
+        passages = premierePassages(document)
+      } else {
+        if (document?.format !== 'storyloom-transcript' || document.version !== 1 ||
+            !Array.isArray(document.passages)) {
+          throw new Error('Choose plain text, SRT, WebVTT, Storyloom JSON, or Premiere clip transcript JSON.')
+        }
+        media = document.source
+        if (!media || !Number.isFinite(media.duration) || media.duration < 0 ||
+            (source && !media.transcriptOnly && (Math.abs(media.duration - source.duration) > .05 ||
+            media.frame_rate !== source.frame_rate || (media.timecode ?? null) !== (source.timecode ?? null) ||
+            (media.size != null && source.size != null && media.size !== source.size)))) {
+          throw new Error('This transcript describes a different source clip.')
+        }
+        passages = document.passages
+        track = Number.isInteger(media.transcriptTrack) ? media.transcriptTrack : undefined
       }
-      passages = document.passages
-      track = Number.isInteger(media.transcriptTrack) ? media.transcriptTrack : undefined
     }
     if (!passages.length) throw new Error('This transcript contains no passages.')
     const validBounds = (range, start, end) => range && Number.isFinite(range.start) &&
@@ -287,8 +357,9 @@
     return {cards: result, appended: placed < 0}
   }
   function validSpeakerGroup(line) {
-    return typeof line.speaker_group === 'string' && line.speaker_group.length <= 64 &&
-      /^[\w-]+:[1-8]$/.test(line.speaker_group) && line.speaker_number === Number(line.speaker_group.at(-1))
+    if (typeof line.speaker_group !== 'string' || line.speaker_group.length > 64) return false
+    const number = /^[\w-]+:([1-9]\d{0,8})$/.exec(line.speaker_group)?.[1]
+    return number !== undefined && line.speaker_number === Number(number)
   }
   function speakerIdentity(line) {
     const name = line.speaker?.trim()

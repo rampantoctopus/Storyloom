@@ -16,9 +16,13 @@ The build uses the workspace’s `.venv/bin/python` by default. Set `STORYLOOM_P
 
 ## Outside transcripts and required script text
 
-Choose **Import transcript** in Sources to add a standalone plain-text, SRT, WebVTT, or Storyloom transcript. For a clip you already added, use **Import into selected source**. Caption timestamps are relative to the start of the clip. A plain-text transcript uses one passage per nonblank line and can include speaker labels in the form `Name: dialogue`.
+Choose **Import transcript** in Sources to add a standalone plain-text, SRT, WebVTT, Storyloom JSON, or Premiere clip transcript JSON. For a clip you already added, use **Import into selected source**. Caption timestamps are relative to the start of the clip. A plain-text transcript uses one passage per nonblank line and can include speaker labels in the form `Name: dialogue`.
 
 For a transcript imported on its own, **Link video** attaches the matching footage whenever you have it. Timed captions can then be auditioned and cut at their saved boundaries. Plain-text passages support story discovery, drafting, and script export. They remain transcript-only until you have a timed version.
+
+**Premiere Pro:** Import the clip JSON returned by Adobe’s transcript export API. Storyloom keeps the clip-relative word timings and speaker groups. Link it to the corresponding source or proxy, and use Storyloom transcript JSON to keep word timings and speaker edits when sharing with another Storyloom project.
+
+**DaVinci Resolve:** Use SRT for the file handoff. Set its timestamps relative to the start of the clip before importing into Storyloom. SRT cues have passage timings. For use back in Resolve, check the SRT timecode against the target clip on import.
 
 In the **Deliverable brief**, paste exact wording into **Required scripted text**. Drafting adds the original block once, even if the AI returns different wording or omits it. Use **Add to current script** to place the text yourself. To update that wording, edit the brief and apply it again. Required cards can be moved and given picture notes.
 

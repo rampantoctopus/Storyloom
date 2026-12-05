@@ -247,3 +247,26 @@ test('required scripted text is inserted once and preserves exact wording and li
   assert.equal(placed.cards[1].seconds,4)
   assert.equal(requiredScriptDraft([cited],exact).cards[1].audio,exact)
 })
+
+test('Premiere clip JSON retains timed words and stable speaker groups across sentence breaks', () => {
+  const {readTranscript, hasWordTimings, validSpeakerGroup} = require('../backend/editor-model.js')
+  const word = (text, start, duration, eos = false, confidence = 1) => ({text,start,duration,eos,confidence})
+  const speakers = Array.from({length: 10}, (_, i) => ({id:'s'+i,name:'Speaker '+(i+1)}))
+  speakers[0].name = 'Producer'
+  const input = {language:'en-US',speakers,segments:[
+    {start:1,duration:3,speaker:'s9',words:[word('First.',1.1,.2,true),word('',1.4,.2),
+      word('Next',2,.3,false,.4),word('sentence.',2.4,.6,true)]},
+    {start:4,duration:2,speaker:'s0',words:[word('Question?',4,.7,true)]}
+  ]}
+  const {passages} = readTranscript(JSON.stringify(input),'clip.mp4.json',{duration:6})
+  assert.deepEqual(passages.map(line=>line.text),['First.','Next sentence.','Question?'])
+  assert.deepEqual(passages.map(line=>line.speaker),['','','Producer'])
+  assert.deepEqual(passages.map(line=>line.speaker_group),['premiere:10','premiere:10','premiere:1'])
+  assert.ok(passages.every(validSpeakerGroup))
+  assert.ok(passages.every(hasWordTimings))
+  assert.deepEqual(passages[1].low_confidence,[{start:0,end:4}])
+  assert.deepEqual(passages[1].words,[{text:'Next',start:2,end:2.3},{text:'sentence.',start:2.4,end:3}])
+  assert.throws(() => readTranscript(JSON.stringify(input),'clip.mp4.json',{duration:3}), /outside/)
+  input.segments[0].words[0].duration = null
+  assert.throws(() => readTranscript(JSON.stringify(input),'clip.mp4.json'), /invalid or out-of-order/)
+})

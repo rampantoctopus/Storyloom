@@ -4,7 +4,7 @@ Storyloom is an open-source macOS app for turning interview footage into a two-c
 
 ## What you can do
 
-- **Transcribe and identify speakers.** Mark a range from the source playhead and transcribe English interview audio on your Mac with Nemotron, or import timecoded transcripts. Review detected voice groups, confirm suggested names, and exclude crew or other voices from new AI drafts.
+- **Transcribe and identify speakers.** Mark a range from the source playhead and transcribe English interview audio on your Mac with Nemotron, or import Premiere clip JSON and other timed transcripts. Review detected voice groups, confirm suggested names, and exclude crew or other voices from new AI drafts.
 - **Find and shape a story.** Develop pitches and draft a script with your chosen AI provider. Rearrange cards, audition any bite in the built-in viewer, and mark proposed word cuts with strikethrough.
 - **Build a selects reel.** Collect and audition useful bites independently of the story. Bring them into the script or export a separate timeline.
 - **Hand off the edit.** Export the script as Word or HTML. Timeline XML applies strikes with matching word timings and flags other strikes for the editor.

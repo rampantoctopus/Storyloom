@@ -117,3 +117,105 @@ test('detected speaker IDs stay source-specific and explicit introductions requi
   assert.equal(passages[0].speaker_group, 'take-a:1')
   assert.equal(passages[0].speaker_number, 1)
 })
+
+test('draft recovery fixes a unique off-by-one quote and flags an unsupported quote', () => {
+  const {resolveDraftAudio} = require('../backend/editor-model.js')
+  const line = {id: 9, sourceKey: 'one', text: 'We found the answer.', start: 10, end: 14,
+    words: ['We', 'found', 'the', 'answer.'].map((text, index) => ({text, start: index + 10, end: index + 11}))}
+  const catalog = new Map([[9, line]])
+  const draft = {audio: 'found the answer', line_ids: [], word_spans: [{line_id:9, first_word:1, last_word:3}]}
+  const recovered = resolveDraftAudio(draft, catalog)
+  assert.equal(recovered.audio, 'found the answer.')
+  assert.equal(recovered.sources[0].start, 11)
+  const flagged = resolveDraftAudio({...draft, audio: 'We made this up.'}, catalog)
+  assert.equal(flagged.audio, line.text)
+  assert.match(flagged.review, /full cited passages/)
+  const missing = resolveDraftAudio(draft, new Map())
+  assert.equal(missing.unresolved, true)
+  assert.deepEqual(missing.sources, [])
+})
+
+test('speaker rules follow a confirmed name across clips and keep unnamed groups source-specific', () => {
+  const {speakerRuleKey} = require('../backend/editor-model.js')
+  assert.equal(speakerRuleKey({speaker:' Sam ', sourceKey:'a'}), speakerRuleKey({speaker:'SAM', sourceKey:'b'}))
+  const voice = {speaker_group:'take:1', speaker_number:1}
+  assert.notEqual(speakerRuleKey({...voice, sourceKey:'a'}), speakerRuleKey({...voice, sourceKey:'b'}))
+  assert.notEqual(speakerRuleKey({sourceKey:'a', id:1}), speakerRuleKey({sourceKey:'a', id:2}))
+})
+
+test('audition padding stops at neighboring speech, source ends, and deliberate cuts', () => {
+  const {auditionWindow} = require('../backend/editor-model.js')
+  const step = {sourceKey:'a', start:1, end:2}
+  const transcript = [
+    {sourceKey:'a', start:.8, end:.95},
+    {sourceKey:'a', start:1, end:2},
+    {sourceKey:'a', start:2.08, end:2.3}
+  ]
+  assert.deepEqual(auditionWindow(step, transcript, 3), {start:.95, end:2.08})
+  assert.deepEqual(auditionWindow({...step, cut_in:true, cut_out:true}, transcript, 3), {start:1, end:2})
+  assert.deepEqual(auditionWindow({sourceKey:'b',start:0,end:2.98}, transcript, 3), {start:0,end:3})
+})
+
+test('script splices show short omitted speech inline and longer jumps before the next phrase', () => {
+  const {scriptAnnotations} = require('../backend/editor-model.js')
+  const passage = (text, start, end, sourceKey = 'clip') => ({text, start, end, sourceKey})
+  const first = passage('We started.', 0, 1)
+  const omitted = passage('This sentence was skipped.', 1.1, 2.1)
+  const second = passage('We finished.', 2.25, 3)
+  const third = passage('The next day.', 50, 51)
+  const cards = [
+    {audio:'We started. We finished.', sources:[first, second], paperStrikes:[{start:15,end:24}]},
+    {audio:third.text, sources:[third]}
+  ]
+  const media = [{key:'clip', frame_rate:'25/1', timecode:'01:02:00:00'}]
+  const [short, long] = scriptAnnotations(cards, [first, omitted, second, third], media)
+  assert.equal(short.map(run => run.text).join(''), 'We started. This sentence was skipped. We finished.')
+  assert.deepEqual(short.filter(run => run.strike).map(run => run.text), ['This sentence was skipped.', 'finished.'])
+  assert.deepEqual(long[0], {text:'// [01:02:50:00]', splice:true})
+  assert.equal(long.map(run => run.text).join(''), '// [01:02:50:00] The next day.')
+  const crew = {...omitted, speaker: 'Camera crew'}
+  const [withCrewExcluded] = scriptAnnotations(cards, [first, crew, second, third], media,
+    new Set(['name:camera crew']))
+  assert.ok(withCrewExcluded.some(run => run.splice && run.text === '// [01:02:02:06]'))
+  assert.ok(withCrewExcluded.every(run => run.text !== crew.text))
+})
+
+test('cut notation handles an internal word omission, natural pauses, and sources without embedded timecode', () => {
+  const {scriptAudioRuns} = require('../backend/editor-model.js')
+  const sourceKey = 'clip'
+  const words = ['We', 'really', 'agree.'].map((text,index) => ({text, start:1+index, end:1.5+index}))
+  const line = {sourceKey, text:'We really agree.', start:1, end:3.5, words}
+  const spans = [words[0], words[2]].map(word => ({...word, sourceKey}))
+  const runs = scriptAudioRuns({audio:'We agree.',sources:spans}, [line], [])
+  assert.deepEqual(runs.filter(run=>run.strike).map(run=>run.text), ['really'])
+  const pause = {sourceKey, text:'Next.', start:4, end:4.4}
+  assert.equal(scriptAudioRuns({audio:'Next.',sources:[pause]}, [line,pause], [], line).length, 1)
+  const other = {...pause, sourceKey:'other'}
+  assert.deepEqual(scriptAudioRuns({audio:'Next.',sources:[other]}, [line,other], [], line)[0],
+    {text:'// [00:00:04.000]',splice:true})
+})
+
+test('transcription range accepts playhead-style In and Out and a blank Out runs through the clip', () => {
+  const {transcriptionRange} = require('../backend/editor-model.js')
+  assert.deepEqual(transcriptionRange(422.5, 'marked', '1:20.25', ''), {
+    start: 80.25, end: 422.5, seconds: 342.25
+  })
+  assert.deepEqual(transcriptionRange(422.5, 'marked', '1:20.25', '2:00'), {
+    start: 80.25, end: 120, seconds: 39.75
+  })
+  assert.equal(transcriptionRange(60, 'marked', '0:55', '0:40'), null)
+  assert.equal(transcriptionRange(60, 'marked', '0', 'not a time'), null)
+  assert.deepEqual(transcriptionRange(5.5, 'whole', 'invalid', 'invalid'), {start: 0, end: 5.5, seconds: 5.5})
+})
+
+test('speaker cutoff leaves original passages accessible and playhead selects a later passage', () => {
+  const {speakerReviewLines, speakerPassageAt} = require('../backend/editor-model.js')
+  const chatter = {id:1, start:0, end:4}
+  const later = {id:2, start:80, end:85}
+  const transcript = [chatter, later]
+  assert.deepEqual(speakerReviewLines(transcript, 60), [later])
+  assert.equal(speakerPassageAt(transcript, 82), later)
+  assert.equal(speakerPassageAt(transcript, 79), later)
+  assert.equal(speakerPassageAt(transcript, 2), chatter)
+  assert.equal(speakerPassageAt(transcript, 86), undefined)
+})

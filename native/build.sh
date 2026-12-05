@@ -21,7 +21,7 @@ xcrun swiftc -module-cache-path "$output/module-cache" "$root/native/Icon.swift"
 "$output/make-icon" "$output/Storyloom.iconset"
 iconutil -c icns "$output/Storyloom.iconset" -o "$contents/Resources/Storyloom.icns"
 cp "$root/backend/chatgpt_plan.py" "$root/backend/chatgpt-mark.svg" "$root/backend/transcription.py" "$root/backend/editor-model.js" "$root/backend/brand.svg" "$contents/Resources/backend/"
-cp "$root/backend/native_export.py" "$root/backend/nle_xml.py" "$root/backend/script_docx.py" \
+cp "$root/backend/native_export.py" "$root/backend/nle_xml.py" "$root/backend/paper_timeline.py" "$root/backend/script_docx.py" \
   "$root/backend/standalone.py" "$root/backend/standalone.html" "$contents/Resources/backend/"
 "$python" -B - "$contents/Info.plist" "$python" <<'PY'
 import plistlib
@@ -35,8 +35,8 @@ with open(sys.argv[1], "wb") as output:
         "CFBundleIconFile": "Storyloom",
         "NSHumanReadableCopyright": "Storyloom by RampantOctopus",
         "CFBundlePackageType": "APPL",
-        "CFBundleVersion": "3",
-        "CFBundleShortVersionString": "0.3",
+        "CFBundleVersion": "7",
+        "CFBundleShortVersionString": "0.3.4",
         "LSMinimumSystemVersion": "14.0",
         "NSHighResolutionCapable": True,
         "StoryloomPython": sys.argv[2],

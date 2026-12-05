@@ -33,11 +33,13 @@ final class Review: ObservableObject {
     let player = AVPlayer()
     private var playback: Task<Void, Never>?
     private(set) var projectURL: URL?
+    private(set) var annotations: [[ScriptRun]] = []
 
     func open(_ url: URL) {
         stop()
         do {
             let opened = try JSONDecoder().decode(CutProject.self, from: Data(contentsOf: url))
+            annotations = (try? ProjectExport.annotationRuns(project: opened)) ?? []
             project = opened
             projectURL = url
             title = url.deletingPathExtension().lastPathComponent
@@ -321,15 +323,6 @@ struct ReviewView: View {
             if project.cards.isEmpty {
                 ContentUnavailableView("No script in this project", systemImage: "doc.text")
             } else {
-                HStack(spacing: 16) {
-                    Color.clear.frame(width: 26, height: 1).accessibilityHidden(true)
-                    Text("Video").frame(maxWidth: .infinity, alignment: .leading)
-                    Text("Audio").frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 20)
-                Divider()
                 ScrollViewReader { scroll in
                     List {
                         ForEach(Array(project.cards.enumerated()), id: \.offset) { index, card in
@@ -362,14 +355,44 @@ struct ReviewView: View {
             .buttonStyle(.borderless)
             .help("Play from card \(index + 1)")
             .accessibilityLabel("Play from card \(index + 1)")
-            Text(card.video).frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .leading, spacing: 5) {
-                if !card.audio.isEmpty { Text(card.audio) }
-                cardTiming(timing, sourceNames: sourceNames)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                let names = card.sources.reduce(into: [String]()) { names, source in
+                    let name = source.speaker.flatMap { $0.isEmpty ? nil : $0 } ?? "Unknown speaker"
+                    if names.last != name { names.append(name) }
+                }
+                if !names.isEmpty {
+                    Text(names.joined(separator: " → "))
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(.quaternary, in: Capsule())
+                }
+                HStack(alignment: .top, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Video").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        Text(card.video)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Audio").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        if review.annotations.indices.contains(index) {
+                            let output = review.annotations[index].reduce(into: AttributedString()) { result, run in
+                                var text = AttributedString(run.text)
+                                if run.strike == true { text.strikethroughStyle = .single }
+                                if run.splice == true { text.font = .body.monospaced() }
+                                result.append(text)
+                            }
+                            Text(output)
+                        } else if !card.audio.isEmpty {
+                            Text(card.audio)
+                        }
+                        cardTiming(timing, sourceNames: sourceNames)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .textSelection(.enabled)
         .padding(.vertical, 7)

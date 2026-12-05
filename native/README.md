@@ -32,7 +32,7 @@ native/build/Storyloom.app/Contents/MacOS/Storyloom --export-docx input.project.
 
 ## Editor and viewer
 
-The editor has Sources, Find the story, and Script & review, plus a separate blue Selects reel workspace. The script and persistent Viewer share one screen, with Play/Pause/Stop and previous/next-card controls. Opening a saved project goes directly to Script when it has a draft, otherwise Sources. Story suggestions and raw transcript export stay collapsed until needed. The two-column script has a drag handle, small move arrows, and a Tape control on each row. Each card can be auditioned directly or matched into surrounding source transcript passages; those passages can be added before or after the card.
+The editor has Sources, Find the story, and Script & review, plus a separate blue Selects reel workspace. The script and persistent Viewer share one screen, with Play/Pause/Stop and previous/next-card controls. Opening a saved project goes directly to Script when it has a draft, otherwise Sources. Story suggestions and raw transcript export stay collapsed until needed. The two-column script has a drag handle, small move arrows, and a Tape control on each row. Audition a card directly, or open its source context to play and add nearby passages. The viewer plays each bite at normal speed. It waits for seeks to buffer and allows a short pause at a discontinuous cut.
 
 ## Portable build plan
 
@@ -54,13 +54,17 @@ Storyloom does not create persistent transcription/media caches in Library. It u
 
 ## Transcription, duration and word editing
 
+To transcribe part of a source, scrub the source video and choose **Set In at playhead**. The range runs through the end by default. Scrub again and choose **Set Out at playhead** to stop earlier. You can also type the In and Out times. **Through end** clears a marked Out.
+
 **Transcribe locally** uses Nemotron 3.5 ASR and Nemotron 3 Diarization for English speech and timestamped speaker groups. Audio preparation shows measured progress. The progress bar stays active while Nemotron transcribes and groups speakers, since the CLI has no per-clip percentage. Cancel stops the subprocess and cleans its scratch folder. Completed transcription saves into the project and offers **Find the story**. Existing transcripts stay readable and do not need to be regenerated.
 
-In **Sources**, expand **Review speakers** to see the voice groups. Storyloom proposes names locally when a group contains a clear self-introduction. **Suggest names from context** uses the selected AI provider after you approve sharing the included transcript. Review the cited lines before applying a suggestion. Click a speaker chip in Sources or the script to enter a name or pick one you already use. Apply it to that voice in the current source, correct a single passage, or rename a confirmed name across the project. Voice groups are local to each transcription. Use the same confirmed name across clips to link an interviewee in the script and speaking-time totals.
+In **Sources**, the **Identify and review speakers** section lists the voice groups and puts **Suggest names from context** at the top. Storyloom proposes names locally when a group contains a clear self-introduction. **Suggest names from context** uses the selected AI provider after you approve sharing the source transcript for naming. Review the cited lines before applying a suggestion. Choose **Review in video** to audition passages from a voice group. If the clip starts with setup chatter, use **Review from** or **Use playhead** to focus speaker review and context-based name suggestions on later passages. The full transcript stays available. **Identify speaker at playhead** opens the matching passage and defaults to naming just that passage, which is useful when Nemotron has put different voices in one group. The name palette lists the speakers you’ve already identified, including names from other clips. You can also open the review by clicking a speaker chip in Sources or the script. Apply it to that voice in the current source, correct a single passage, or rename a confirmed name across the project. Voice groups are local to each transcription. Use the same confirmed name across clips to link an interviewee in the script and speaking-time totals. Use **Previous voice** and **Next voice** to work through a clip while the review stays open. Uncheck **Include in scripts** to keep a voice out of new story discovery, drafts, and AI selects. Named speakers are excluded across clips. Unnamed voice groups are excluded in their source. Existing scripts remain editable and the full transcript stays available for review.
 
 Duration fields accept `2:30`, `2m 30s`, `1h 2m`, or `150` (plain numbers mean seconds). Stored timing remains numeric seconds.
 
-**Strike selected words** marks an instant paper edit in the Audio column. It works with any selection, including old or imported transcripts. The marks appear in the app, HTML and Word. Playback keeps the recorded bite available for auditioning, and timeline XML adds an editor marker at the start of the card with the proposed wording to remove. Undo with Command-Z. Previously saved timed cuts retain their playback and export behavior.
+**Strike selected words** marks an instant paper edit in the Audio column. It works with any selection, including old or imported transcripts. The marks appear in the app, HTML and Word. Playback keeps the recorded bite available for auditioning. Timeline XML removes fully struck words when the written passage matches saved word timings. The export rounds cuts to video frame boundaries. Strikes without a reliable timing match remain timeline markers for the editor. Undo with Command-Z. Previously saved timed cuts retain their playback and export behavior.
+
+The Audio column shows short omitted transcript text inline with strikethrough. Larger jumps show `// [timecode]` before the next phrase, using clip-relative time when source timecode is unavailable. The HTML and Word scripts carry the same notation.
 
 ## Direct ChatGPT implementation
 
@@ -81,8 +85,10 @@ The gallery auditions bites in the same Viewer, supports inclusion/exclusion and
 Review written changes, speech splices, and uncertain words against the original recording. Storyloom links to ReVox as an optional editorial resource for difficult audio.
 
 
-## Editing approach / radio cut
+## Editing approach and draft recovery
 
 The deliverable brief has **Editing approach**, shown again in the draft controls. Default **Radio-cut first** assumes an experienced editor can splice exact words, phrases and sentences and cover the picture. **Comfortable with phrase & sentence splices** and **Prefer continuous bites** are alternatives. This per-project choice is included in discovery and drafting prompts.
 
 The draft contract accepts `word_spans` for partial-passage edits only where saved word timings agree with the recorded transcript. Word positions are 1-based and inclusive. The importer resolves those positions to real source times and rejects invented words, out-of-range spans or a cross-source word splice within one card. Separate adjacent cards can join source clips. Older sources without word timings remain usable for whole-passage splices; finer proposals are kept as edit notes rather than represented as completed media cuts.
+
+If a draft’s quoted words and word indices disagree, Storyloom first tries to locate the exact quote in the cited passages. If it cannot locate the trim safely, it opens the full cited passages with a review note. Use **Open saved AI reply** to retry a saved reply locally.

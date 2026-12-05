@@ -21,6 +21,13 @@
     const rest = Math.round(value % 60 * 1000) / 1000
     return Math.floor(value / 60) + ':' + String(rest).padStart(rest < 10 ? (Number.isInteger(rest) ? 2 : String(rest).length + 1) : 2, '0')
   }
+  function transcriptionRange(duration, mode, inPoint, outPoint) {
+    const start = mode === 'whole' ? 0 : parseDuration(inPoint)
+    const end = mode === 'whole' || !String(outPoint).trim() ? duration : parseDuration(outPoint)
+    if (!Number.isFinite(duration) || start == null || end == null || start < 0 ||
+        start >= duration || end <= start || end > duration + .001) return null
+    return {start, end: Math.min(end, duration), seconds: Math.min(end, duration) - start}
+  }
   function subtractRanges(start, end, cuts) {
     let ranges = [{start, end}]
     for (const cut of cuts) {
@@ -37,6 +44,24 @@
         cut_in: cuts.some(cut => Math.abs(cut.end - range.start) < .000001),
         cut_out: cuts.some(cut => Math.abs(cut.start - range.end) < .000001)}))
     })
+  }
+  function auditionWindow(step, transcript, duration) {
+    // Keep a little source sound around the timestamps, stopping at adjacent speech
+    // or an intentional word-cut boundary.
+    let start = step.cut_in ? step.start : Math.max(0, step.start - .12)
+    let end = step.cut_out ? step.end : Math.min(duration, step.end + .16)
+    for (const line of transcript) {
+      if (line.sourceKey !== step.sourceKey || line.end < start || line.start > end) continue
+      for (const word of line.words?.length ? line.words : [line]) {
+        if (word.start < step.start && word.end > start) {
+          start = Math.max(start, Math.min(step.start, word.end))
+        }
+        if (word.end > step.end && word.start < end) {
+          end = Math.min(end, Math.max(step.end, word.start))
+        }
+      }
+    }
+    return {start, end}
   }
   function timedWords(card, transcript) {
     return card.sources.flatMap(source => {
@@ -149,6 +174,46 @@
     }
     return sources
   }
+  function resolveDraftAudio(card, catalog) {
+    const spans = Array.isArray(card.word_spans) ? card.word_spans : []
+    const ids = [...new Set([...spans.map(span => span?.line_id), ...card.line_ids])]
+    const cited = ids.map(id => catalog.get(id))
+    if (!ids.length && !spans.length) return {sources: [], audio: card.audio}
+    if (cited.some(line => !line) || new Set(cited.map(line => line.sourceKey)).size > 1) {
+      return {sources: [], audio: card.audio, unresolved: true,
+        review: 'Review the source citations for this card before exporting the timeline.'}
+    }
+    try {
+      const sources = draftSources(card, catalog)
+      const audio = sources.map(line => line.text).join(' ')
+      if (normalize(audio) === normalize(card.audio)) return {sources, audio}
+    } catch (error) {
+      if (!(error instanceof Error)) throw error
+    }
+    // A model can copy the quote exactly while miscounting the word indices.
+    const wanted = card.audio.trim().split(/\s+/).map(wordKey).filter(Boolean)
+    const words = cited.flatMap(line => hasWordTimings(line) ?
+      line.words.map((word, index) => ({line, index, key: wordKey(word.text)})).filter(word => word.key) :
+      [{key: null}])
+    const matches = words.map((_, index) => index).filter(index =>
+      wanted.length && wanted.every((key, offset) => words[index + offset]?.key === key))
+    if (matches.length === 1) {
+      const groups = []
+      for (const {line, index} of words.slice(matches[0], matches[0] + wanted.length)) {
+        const previous = groups.at(-1)
+        if (previous?.line === line) previous.end = index
+        else groups.push({line, start: index, end: index})
+      }
+      const sources = groups.map(({line, start, end}) => {
+        const selected = line.words.slice(start, end + 1)
+        return {...line, words: selected, text: selected.map(word => word.text).join(' '),
+          start: selected[0].start, end: selected.at(-1).end, marks: undefined, low_confidence: undefined}
+      })
+      return {sources, audio: sources.map(line => line.text).join(' ')}
+    }
+    return {sources: cited, audio: cited.map(line => line.text).join(' '),
+      review: 'Review this trim. Storyloom used the full cited passages because the proposed wording and word ranges disagreed.'}
+  }
   function readTranscript(text, name, source) {
     let passages, track
     if (/\.srt$/i.test(name)) {
@@ -209,6 +274,19 @@
     }
     return {key: '', label: ''}
   }
+  function speakerRuleKey(line) {
+    const name = line.speaker?.trim()
+    if (name) return 'name:' + name.normalize('NFKC').toLowerCase()
+    return speakerIdentity(line).key || JSON.stringify([line.sourceKey, line.id])
+  }
+  function speakerReviewLines(lines, cutoff) {
+    return cutoff > 0 ? lines.filter(line => line.start + .001 >= cutoff) : lines
+  }
+  function speakerPassageAt(lines, seconds) {
+    const ordered = [...lines].sort((a, b) => a.start - b.start)
+    return ordered.findLast(line => line.start <= seconds && seconds < line.end) ||
+      ordered.find(line => line.start >= seconds)
+  }
   function introductionNames(transcript) {
     const matches = new Map()
     for (const line of transcript) {
@@ -236,6 +314,27 @@
     return normalized
   }
 
+  function sourceTimecode(media, seconds) {
+    const rate = /^(\d+)\/(\d+)$/.exec(media?.frameRate || '')
+    const label = /^(\d\d):(\d\d):(\d\d)([:;])(\d\d)$/.exec(media?.timecode || '')
+    if (!rate || !label || !Number(rate[2]) || !Number.isFinite(seconds)) return null
+    const fps = Number(rate[1]) / Number(rate[2])
+    const nominal = Math.round(fps)
+    const drop = label[4] === ';' && (nominal === 30 || nominal === 60) ? nominal / 15 : 0
+    const minutes = Number(label[1]) * 60 + Number(label[2])
+    const initial = (minutes * 60 + Number(label[3])) * nominal + Number(label[5])
+    let frames = initial - drop * (minutes - Math.floor(minutes / 10)) + Math.floor(seconds * fps + 0.000001)
+    if (drop) {
+      const tenMinutes = 600 * nominal - 9 * drop
+      const minute = 60 * nominal - drop
+      const remainder = frames % tenMinutes
+      frames += 9 * drop * Math.floor(frames / tenMinutes) + drop * Math.max(0, Math.floor((remainder - drop) / minute))
+    }
+    const parts = [Math.floor(frames / (3600 * nominal)) % 24, Math.floor(frames / (60 * nominal)) % 60,
+      Math.floor(frames / nominal) % 60, frames % nominal].map(n => String(n).padStart(2, '0'))
+    return `[${parts.slice(0, 3).join(':')}${drop ? ';' : ':'}${parts[3]}]`
+  }
+
   function paperAudioRuns(text, ranges, legacy = []) {
     const runs = []
     let cursor = 0
@@ -249,6 +348,95 @@
       if (typeof mark.text === 'string' && mark.text) runs.push({text: ' '}, {text: mark.text, strike: true})
     }
     return runs
+  }
+
+  function spliceNotation(before, after, transcript, media, excludedKeys) {
+    const gap = after.start - before.end
+    if (before.sourceKey === after.sourceKey && gap >= -.03) {
+      if (gap <= .03) return
+      if (gap <= 8) {
+        const omitted = []
+        let missing = false
+        for (const line of transcript) {
+          if (line.sourceKey !== after.sourceKey || line.end <= before.end + .01 || line.start >= after.start - .01) continue
+          if (line.ignored || line.marks?.some(mark => mark.kind === 'ignore') || excludedKeys?.has(speakerRuleKey(line))) {
+            missing = true
+            continue
+          }
+          if (line.start >= before.end - .01 && line.end <= after.start + .01) {
+            omitted.push(line.text.trim())
+          } else if (hasWordTimings(line)) {
+            omitted.push(...line.words.filter(word => word.start >= before.end - .01 &&
+              word.end <= after.start + .01).map(word => word.text.trim()))
+          } else {
+            missing = true
+          }
+        }
+        const text = omitted.filter(Boolean).join(' ')
+        const sentences = text.split(/[.!?]+(?:\s+|$)/).filter(Boolean)
+        if (!missing && text && text.split(/\s+/).length <= 22 && sentences.length <= 1) {
+          return {text, strike: true}
+        }
+        if (!missing && !text && gap < 1) return
+      }
+    }
+    return spliceMarker(after, media)
+  }
+
+  function spliceMarker(span, media) {
+    const source = media.find(source => source.key === span.sourceKey)
+    const sourceCode = sourceTimecode({frameRate: source?.frame_rate, timecode: source?.timecode}, span.start)
+    const elapsed = new Date(Math.round(span.start * 1000)).toISOString().slice(11, 23)
+    return {text: '// ' + (sourceCode || `[${elapsed}]`), splice: true}
+  }
+
+  function scriptAudioRuns(card, transcript, media, previous, excludedKeys) {
+    const audio = card.audio
+    const ranges = paperStrikeRanges(card.paperStrikes, audio.length)
+    const insertions = new Map()
+    const add = (at, ...runs) => insertions.set(at, [...(insertions.get(at) || []), ...runs])
+    let cursor = 0
+    for (const [index, source] of card.sources.entries()) {
+      const phrase = source.text.trim().split(/\s+/).map(token => token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s+')
+      const match = phrase && new RegExp('(?:^|\\s)(' + phrase + ')(?=\\s|$)', 'g')
+      if (match) match.lastIndex = cursor ? cursor - 1 : 0
+      const anchor = match && match.exec(audio)
+      if (anchor) cursor = anchor.index + anchor[0].length
+      const predecessor = card.sources[index - 1] || previous
+      const notation = predecessor && spliceNotation(predecessor, source, transcript, media, excludedKeys)
+      if (!notation) continue
+      if (index === 0 || anchor) {
+        const at = index === 0 ? 0 : cursor - anchor[1].length
+        add(at, notation, {text: ' '})
+      } else {
+        add(audio.length, {text: '\n'}, spliceMarker(source, media),
+          {text: ' → “' + source.text.trim().split(/\s+/).slice(0, 8).join(' ') + '”'})
+        if (notation.strike) add(audio.length, {text: ' '}, notation)
+      }
+    }
+    for (const mark of card.struckText?.length ? card.struckText : (card.cuts || [])) {
+      if (typeof mark.text !== 'string' || !mark.text) continue
+      const at = Number.isInteger(mark.offset) ? Math.max(0, Math.min(mark.offset, audio.length)) : audio.length
+      add(at, {text: ' '}, {text: mark.text, strike: true}, ...(at < audio.length ? [{text: ' '}] : []))
+    }
+    if (!insertions.size) return paperAudioRuns(audio, ranges)
+    const edges = [...new Set([0, audio.length, ...ranges.flatMap(range => [range.start, range.end]), ...insertions.keys()])]
+      .sort((a, b) => a - b)
+    return edges.flatMap((start, index) => {
+      const end = edges[index + 1]
+      const runs = insertions.get(start) || []
+      return end === undefined ? runs : [...runs, {text: audio.slice(start, end),
+        strike: ranges.some(range => range.start <= start && range.end >= end)}]
+    })
+  }
+
+  function scriptAnnotations(cards, transcript, media, excludedKeys) {
+    let previous
+    return cards.map(card => {
+      const runs = scriptAudioRuns(card, transcript, media, previous, excludedKeys)
+      if (card.sources.length) previous = card.sources.at(-1)
+      return runs
+    })
   }
 
   function movePaperStrikes(before, after, ranges) {
@@ -268,8 +456,10 @@
     })
   }
   const api = {paperStrikeRanges, paperAudioRuns, movePaperStrikes, readTranscript, validSpeakerGroup,
-    speakerIdentity, introductionNames, hasWordTimings, draftSources, parseSelects, parseDuration,
-    inputDuration, subtractRanges, audibleRanges, timedWords, cutWords}
+    speakerIdentity, speakerRuleKey, speakerReviewLines, speakerPassageAt, introductionNames,
+    hasWordTimings, draftSources, resolveDraftAudio, parseSelects, parseDuration,
+    inputDuration, subtractRanges, audibleRanges, auditionWindow, timedWords, cutWords,
+    sourceTimecode, scriptAudioRuns, scriptAnnotations, transcriptionRange}
   root.StoryloomModel = api
   if (typeof module !== 'undefined') module.exports = api
 })(globalThis)

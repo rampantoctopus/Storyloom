@@ -85,7 +85,8 @@ def rough_cut_xml(sources: dict[str, tuple[Path, dict]], steps: list[TimelineSte
             if not isfinite(step.seconds) or step.seconds < 0:
                 raise ValueError("A cue has an invalid duration.")
             length = max(1, round(step.seconds * fps)) if step.seconds else 0
-            markers.append((position, length, "Insert scene", step.cue))
+            if step.cue or not step.paper_edit:
+                markers.append((position, length, "Insert scene", step.cue))
             if step.paper_edit:
                 markers.append((position, 0, "Paper edit", step.paper_edit))
             position += length
@@ -107,6 +108,8 @@ def rough_cut_xml(sources: dict[str, tuple[Path, dict]], steps: list[TimelineSte
             last = min(source_duration, floor(step.end * fps + 1e-6))
         if last <= first:
             if step.cut_in or step.cut_out:
+                if step.paper_edit:
+                    markers.append((position, 0, "Paper edit", step.paper_edit))
                 continue
             raise ValueError("A bite has no source frames.")
         if previous_step is not None and edits:

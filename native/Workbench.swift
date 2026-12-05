@@ -67,6 +67,7 @@ final class Workbench: ObservableObject {
         self.bridge = bridge
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+        configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: "storyloom")
         webView = SourceDropWebView(frame: .zero, configuration: configuration)
         webView.registerForDraggedTypes(Array(Set(webView.registeredDraggedTypes + [.fileURL])))

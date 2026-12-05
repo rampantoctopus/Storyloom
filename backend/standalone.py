@@ -12,7 +12,7 @@ import sys
 import tempfile
 from threading import Lock, Thread
 from time import sleep
-from typing import Optional
+from typing import Optional, Union
 from urllib.parse import urlsplit, urlunsplit
 
 from fastapi import FastAPI, HTTPException, Request
@@ -23,6 +23,7 @@ import uvicorn
 from .chatgpt_plan import ChatGPTPlan, PlanError
 from .transcription import TranscriptionJobs
 from .nle_xml import TimelineStep, rough_cut_xml
+from .paper_timeline import TimelineDraft, timeline_from_draft
 from .script_docx import DOCX_MIME, ScriptDocument, script_docx
 
 @asynccontextmanager
@@ -265,14 +266,15 @@ def media(clip_id: str):
 
 
 @app.post("/export-xml")
-def export_xml(steps: list[TimelineStep], title: str = "Storyloom Rough Cut"):
+def export_xml(draft: Union[list[TimelineStep], TimelineDraft], title: str = "Storyloom Rough Cut"):
     try:
+        steps, applied, flagged = timeline_from_draft(draft) if isinstance(draft, TimelineDraft) else (draft, 0, 0)
         sources = {}
         for step in steps:
             if step.clip_id and step.clip_id not in sources:
                 path = get_clip(step.clip_id)
                 sources[step.clip_id] = (path, probe(path))
-        return {"xml": rough_cut_xml(sources, steps, title=title)}
+        return {"xml": rough_cut_xml(sources, steps, title=title), "strikes_applied": applied, "strikes_flagged": flagged}
     except (ValueError, ZeroDivisionError) as exc:
         raise HTTPException(422, str(exc)) from exc
 

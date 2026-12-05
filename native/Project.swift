@@ -1,4 +1,5 @@
 import Foundation
+import JavaScriptCore
 
 struct Source: Codable, Identifiable {
     var id: String { key }
@@ -31,44 +32,63 @@ struct Source: Codable, Identifiable {
     }
 }
 
-struct Line: Decodable {
-    var speaker: String? = nil
-    let sourceKey: String?
+struct TimedWord: Codable {
     let text: String
     let start: Double
     let end: Double
 }
 
-struct PaperStrike: Decodable {
+struct TranscriptMark: Codable {
+    let kind: String?
+}
+
+struct Line: Codable {
+    var speaker: String? = nil
+    let sourceKey: String?
+    let text: String
+    let start: Double
+    let end: Double
+    var words: [TimedWord]? = nil
+    var id: Int? = nil
+    var speaker_group: String? = nil
+    var speaker_number: Int? = nil
+    var ignored: Bool? = nil
+    var marks: [TranscriptMark]? = nil
+}
+
+struct PaperStrike: Codable {
     let start: Int
     let end: Int
 }
 
-struct StruckText: Decodable {
+struct StruckText: Codable {
     let text: String
+    let offset: Int?
 }
 
-struct WordCut: Decodable {
+struct WordCut: Codable {
     let text: String?
     let sourceKey: String
     let start: Double
     let end: Double
 }
 
+struct ScriptRun: Codable {
+    let text: String
+    var strike: Bool? = nil
+    var splice: Bool? = nil
+}
+
 private struct WordScript: Encodable {
-    struct Run: Encodable {
-        var text: String
-        var strike = false
-    }
     struct Row: Encodable {
         let video: String
-        let audio_runs: [[Run]]
+        let audio_runs: [[ScriptRun]]
     }
     let title: String
     let rows: [Row]
 }
 
-struct Card: Decodable {
+struct Card: Codable {
     let video: String
     let audio: String
     var sources: [Line]
@@ -91,27 +111,6 @@ struct Card: Decodable {
             "“" + text.substring(with: NSRange(location: $0.start, length: $0.end - $0.start)) + "”"
         }
         return quotes.isEmpty ? "" : "Proposed cut. Review this card and remove the struck wording: " + quotes.joined(separator: ", ")
-    }
-
-    fileprivate func wordAudioRuns() -> [WordScript.Run] {
-        let text = audio as NSString
-        var runs: [WordScript.Run] = []
-        var cursor = 0
-        for range in validPaperStrikes {
-            let start = max(cursor, range.start)
-            guard range.end > start else { continue }
-            if start > cursor {
-                runs.append(.init(text: text.substring(with: NSRange(location: cursor, length: start - cursor))))
-            }
-            runs.append(.init(text: text.substring(with: NSRange(location: start, length: range.end - start)), strike: true))
-            cursor = range.end
-        }
-        if cursor < text.length { runs.append(.init(text: text.substring(from: cursor))) }
-        for word in struckText?.map(\.text) ?? (cuts ?? []).compactMap(\.text) {
-            runs.append(.init(text: " "))
-            runs.append(.init(text: word, strike: true))
-        }
-        return runs
     }
 
     func steps(at index: Int, includeUntimed: Bool) throws -> [Step] {
@@ -157,7 +156,7 @@ struct Card: Decodable {
     }
 }
 
-struct LegacyMedia: Decodable {
+struct LegacyMedia: Codable {
     let name: String
     let frameRate: String
     let timecode: String?
@@ -184,8 +183,10 @@ struct CutProject: Decodable {
     let version: Int
     var sources: [Source]
     let cards: [Card]
+    let lines: [Line]
+    let excludedSpeakerKeys: [String]
 
-    private enum CodingKeys: String, CodingKey { case version, source, sources, cards }
+    private enum CodingKeys: String, CodingKey { case version, source, sources, cards, lines, excludedSpeakerKeys }
     private struct LegacySource: Decodable {
         let name: String
         let duration: Double
@@ -199,18 +200,23 @@ struct CutProject: Decodable {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         version = try fields.decode(Int.self, forKey: .version)
         let decoded = try fields.decode([Card].self, forKey: .cards)
+        let transcript = try fields.decodeIfPresent([Line].self, forKey: .lines) ?? []
+        excludedSpeakerKeys = try fields.decodeIfPresent([String].self, forKey: .excludedSpeakerKeys) ?? []
         switch version {
         case 1:
             let old = try fields.decode(LegacySource.self, forKey: .source)
             let source = Source(key: "legacy-source", name: old.name, path: old.path, duration: old.duration,
                                 frame_rate: old.frame_rate, timecode: old.timecode, size: old.size)
             sources = [source]
+            lines = transcript.map {
+                Line(speaker: $0.speaker, sourceKey: source.key, text: $0.text, start: $0.start, end: $0.end, words: $0.words)
+            }
             cards = decoded.map { card in
                 var updated = card
                 if card.media?.name == source.name && card.media?.frameRate == source.frame_rate &&
                     card.media?.timecode == source.timecode {
                     updated.sources = card.sources.map {
-                        Line(speaker: $0.speaker, sourceKey: source.key, text: $0.text, start: $0.start, end: $0.end)
+                        Line(speaker: $0.speaker, sourceKey: source.key, text: $0.text, start: $0.start, end: $0.end, words: $0.words)
                     }
                 }
                 return updated
@@ -218,6 +224,7 @@ struct CutProject: Decodable {
         case 2:
             sources = try fields.decode([Source].self, forKey: .sources)
             cards = decoded
+            lines = transcript
         default:
             throw StoryloomError("This project version is unsupported.")
         }
@@ -250,27 +257,57 @@ struct StoryloomError: LocalizedError {
 
 enum ProjectExport {
     private struct Request: Encodable {
+        struct Draft: Encodable {
+            let cards: [Card]
+            let lines: [Line]
+        }
         let sources: [Source]
-        let steps: [Step]
+        let draft: Draft
     }
 
-
     static func xml(project: CutProject) throws -> Data {
-        let steps = try project.steps(includeUntimed: true)
-        let keys = Set(steps.compactMap(\.clip_id))
-        return try render(Request(sources: project.sources.filter { keys.contains($0.key) }, steps: steps))
+        try render(Request(sources: project.sources, draft: Request.Draft(cards: project.cards, lines: project.lines)))
+    }
+
+    static func annotationRuns(project: CutProject) throws -> [[ScriptRun]] {
+        struct Inputs: Encodable {
+            let cards: [Card]
+            let lines: [Line]
+            let sources: [Source]
+            let excludedSpeakerKeys: [String]
+        }
+        guard let resources = Bundle.main.resourceURL, let context = JSContext() else {
+            throw StoryloomError("The script annotation engine is unavailable.")
+        }
+        let script = try String(contentsOf: resources.appendingPathComponent("backend/editor-model.js"), encoding: .utf8)
+        context.evaluateScript(script)
+        let input = try JSONEncoder().encode(Inputs(cards: project.cards, lines: project.lines, sources: project.sources,
+                                                    excludedSpeakerKeys: project.excludedSpeakerKeys))
+        let annotate = context.evaluateScript("""
+            (value => {
+                const input = JSON.parse(value)
+                return JSON.stringify(StoryloomModel.scriptAnnotations(
+                    input.cards, input.lines, input.sources, new Set(input.excludedSpeakerKeys)))
+            })
+            """)
+        guard let result = annotate?.call(withArguments: [String(decoding: input, as: UTF8.self)]),
+              context.exception == nil, !result.isUndefined, let json = result.toString() else {
+            throw StoryloomError("Storyloom could not annotate the script.")
+        }
+        return try JSONDecoder().decode([[ScriptRun]].self, from: Data(json.utf8))
     }
 
     static func word(project: CutProject) throws -> Data {
         let names = Dictionary(uniqueKeysWithValues: project.sources.map { ($0.key, $0.name) })
+        let annotations = try annotationRuns(project: project)
         let rows = project.cards.enumerated().map { index, card in
             let speakers = card.sources.reduce(into: [String]()) { labels, line in
                 let value = line.speaker?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 let speaker = value.isEmpty ? "Unknown speaker" : value
                 if labels.last != speaker { labels.append(speaker) }
             }
-            var audio: [[WordScript.Run]] = speakers.isEmpty ? [] : [[.init(text: speakers.joined(separator: " → "))]]
-            let spoken = card.wordAudioRuns()
+            var audio: [[ScriptRun]] = speakers.isEmpty ? [] : [[.init(text: speakers.joined(separator: " → "))]]
+            let spoken = annotations[index]
             if !spoken.isEmpty { audio.append(spoken) }
             if let timing = try? card.steps(at: index, includeUntimed: false) {
                 for step in timing {

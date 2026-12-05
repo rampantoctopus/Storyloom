@@ -10,6 +10,7 @@ struct Source: Codable, Identifiable {
     var frame_rate: String
     var timecode: String?
     var size: Int?
+    var transcriptOnly: Bool? = nil
 
     var frameRateLabel: String {
         let parts = frame_rate.split(separator: "/")
@@ -49,6 +50,7 @@ struct Line: Codable {
     let start: Double
     let end: Double
     var words: [TimedWord]? = nil
+    var untimed: Bool? = nil
     var id: Int? = nil
     var speaker_group: String? = nil
     var speaker_number: Int? = nil
@@ -89,7 +91,7 @@ private struct WordScript: Encodable {
 }
 
 struct Card: Codable {
-    let video: String
+    var video: String
     let audio: String
     var sources: [Line]
     let seconds: Double?
@@ -98,6 +100,7 @@ struct Card: Codable {
     let cuts: [WordCut]?
     let paperStrikes: [PaperStrike]?
     let struckText: [StruckText]?
+    var requiredText: Bool? = nil
 
     private var validPaperStrikes: [PaperStrike] {
         let length = audio.utf16.count
@@ -124,7 +127,7 @@ struct Card: Codable {
         }
 
         var steps: [Step] = []
-        for line in sources where line.end > line.start {
+        for line in sources where line.untimed != true && line.end > line.start {
             guard line.start >= 0, let key = line.sourceKey else {
                 throw StoryloomError("Relink the source for card \(index + 1).")
             }
@@ -199,7 +202,14 @@ struct CutProject: Decodable {
     init(from decoder: Decoder) throws {
         let fields = try decoder.container(keyedBy: CodingKeys.self)
         version = try fields.decode(Int.self, forKey: .version)
-        let decoded = try fields.decode([Card].self, forKey: .cards)
+        let decoded = try fields.decode([Card].self, forKey: .cards).map { card in
+            guard card.sources.isEmpty else { return card }
+            var updated = card
+            updated.video = card.video.replacingOccurrences(
+                of: #"\bunrecorded\s+(?:VO\b|voice[ -]?over\b)"#, with: "Proposed VO",
+                options: [.regularExpression, .caseInsensitive])
+            return updated
+        }
         let transcript = try fields.decodeIfPresent([Line].self, forKey: .lines) ?? []
         excludedSpeakerKeys = try fields.decodeIfPresent([String].self, forKey: .excludedSpeakerKeys) ?? []
         switch version {
@@ -238,7 +248,11 @@ struct CutProject: Decodable {
         let sourcesByKey = Dictionary(uniqueKeysWithValues: sources.map { ($0.key, $0) })
         var checked = Set<String>()
         for (index, card) in cards.enumerated().dropFirst(max(0, firstCard)) {
-            let cardSteps = try card.steps(at: index, includeUntimed: includeUntimed)
+            var playable = card
+            playable.sources = card.sources.filter { line in
+                line.untimed != true && sourcesByKey[line.sourceKey ?? ""]?.transcriptOnly != true
+            }
+            let cardSteps = try playable.steps(at: index, includeUntimed: includeUntimed)
             for key in cardSteps.compactMap(\.clip_id) where checked.insert(key).inserted {
                 guard sourcesByKey[key]?.online == true else {
                     throw StoryloomError("Relink the source for card \(index + 1).")
@@ -260,13 +274,15 @@ enum ProjectExport {
         struct Draft: Encodable {
             let cards: [Card]
             let lines: [Line]
+            let transcript_only_keys: [String]
         }
         let sources: [Source]
         let draft: Draft
     }
 
     static func xml(project: CutProject) throws -> Data {
-        try render(Request(sources: project.sources, draft: Request.Draft(cards: project.cards, lines: project.lines)))
+        try render(Request(sources: project.sources, draft: Request.Draft(cards: project.cards, lines: project.lines,
+                              transcript_only_keys: project.sources.filter { $0.transcriptOnly == true }.map(\.key))))
     }
 
     static func annotationRuns(project: CutProject) throws -> [[ScriptRun]] {

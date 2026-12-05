@@ -215,25 +215,36 @@
       review: 'Review this trim. Storyloom used the full cited passages because the proposed wording and word ranges disagreed.'}
   }
   function readTranscript(text, name, source) {
-    let passages, track
-    if (/\.srt$/i.test(name)) {
+    let passages, track, media
+    text = text.replace(/^\uFEFF/, '')
+    if (/\.txt$/i.test(name)) {
+      passages = text.split(/\r?\n/).map(row => row.trim()).filter(Boolean).map(row => {
+        const speaker = /^([\p{L}][\p{L} .'’\-]{0,49}):\s+(.+)$/u.exec(row)
+        return {start: 0, end: 0, untimed: true, text: speaker?.[2] || row, speaker: speaker?.[1] || ''}
+      })
+    } else if (/\.(?:srt|vtt)$/i.test(name)) {
       const toSeconds = value => value.split(':').reduce((total, part) =>
         total * 60 + Number(part.replace(',', '.')), 0)
-      passages = text.replace(/^\uFEFF/, '').trim().split(/\r?\n\s*\r?\n/).filter(Boolean).map(block => {
+      passages = text.trim().split(/\r?\n\s*\r?\n/).filter(block => block &&
+        !/^(?:WEBVTT|NOTE|STYLE|REGION)(?:\s|$)/.test(block)).map(block => {
         const rows = block.split(/\r?\n/)
-        if (/^\d+$/.test(rows[0].trim())) rows.shift()
-        const match = /^\s*(\d+:\d{2}:\d{2}[,.]\d{3})\s+-->\s+(\d+:\d{2}:\d{2}[,.]\d{3})(?:\s+.*)?$/.exec(rows.shift())
-        if (!match) throw new Error('Invalid SRT timestamp. Use a clip-relative SRT file.')
-        return {start: toSeconds(match[1]), end: toSeconds(match[2]), text: rows.join(' ').trim()}
+        if (rows.length > 1 && !rows[0].includes('-->')) rows.shift()
+        const match = /^\s*((?:\d+:)?\d{2}:\d{2}[,.]\d{3})\s+-->\s+((?:\d+:)?\d{2}:\d{2}[,.]\d{3})(?:\s+.*)?$/.exec(rows.shift())
+        if (!match) throw new Error('Invalid caption timestamp. Use clip-relative SRT or WebVTT.')
+        const caption = rows.join(' ').trim()
+        const voice = /^<v ([^>]+)>/i.exec(caption)
+        return {start: toSeconds(match[1]), end: toSeconds(match[2]),
+          text: caption.replace(/<[^>]+>/g, '').trim(), speaker: voice?.[1] || ''}
       })
     } else {
       const document = JSON.parse(text.replace(/^\uFEFF/, ''))
       if (document?.format !== 'storyloom-transcript' || document.version !== 1 ||
-          !Array.isArray(document.passages)) throw new Error('Choose a Storyloom transcript JSON or SRT file.')
-      const media = document.source
-      if (!media || !Number.isFinite(media.duration) || Math.abs(media.duration - source.duration) > .05 ||
+          !Array.isArray(document.passages)) throw new Error('Choose a plain text, SRT, WebVTT, or Storyloom transcript JSON file.')
+      media = document.source
+      if (!media || !Number.isFinite(media.duration) || media.duration < 0 ||
+          (source && !media.transcriptOnly && (Math.abs(media.duration - source.duration) > .05 ||
           media.frame_rate !== source.frame_rate || (media.timecode ?? null) !== (source.timecode ?? null) ||
-          (media.size != null && source.size != null && media.size !== source.size)) {
+          (media.size != null && source.size != null && media.size !== source.size)))) {
         throw new Error('This transcript describes a different source clip.')
       }
       passages = document.passages
@@ -247,8 +258,10 @@
         Number.isInteger(mark.start) && Number.isInteger(mark.end) &&
         mark.start >= 0 && mark.end > mark.start && mark.end <= length) : undefined
     }
-    return {track, passages: passages.map(passage => {
-      if (!validBounds(passage, 0, source.duration + .05) || typeof passage.text !== 'string' || !passage.text.trim()) {
+    return {track, media, passages: passages.map(passage => {
+      const untimed = passage?.untimed === true && passage.start === 0 && passage.end === 0
+      if ((!untimed && !validBounds(passage, 0, (source?.duration ?? Infinity) + .05)) ||
+          typeof passage?.text !== 'string' || !passage.text.trim()) {
         throw new Error('A transcript passage has no text or its timestamps fall outside the selected source.')
       }
       const {start, end, text, words, speaker, speaker_group, speaker_number, marks, low_confidence, ignored, context_only} = passage
@@ -256,11 +269,22 @@
         !validBounds(word, start - .001, end + .001) || typeof word.text !== 'string' || !word.text.trim()))) {
         throw new Error('A transcript passage contains invalid word timings.')
       }
-      return {start, end, text, words, speaker: typeof speaker === 'string' ? speaker : '',
+      return {start, end, text, words, ...(untimed ? {untimed: true} : {}), speaker: typeof speaker === 'string' ? speaker : '',
         ...(validSpeakerGroup(passage) ? {speaker_group, speaker_number} : {}),
         marks: readMarks(marks, text.length), low_confidence: readMarks(low_confidence, text.length),
         ignored: ignored === true, context_only: context_only === true}
     }).sort((a, b) => a.start - b.start)}
+  }
+  function requiredScriptDraft(cards, text) {
+    if (!text?.trim()) return {cards, appended: false}
+    const placed = cards.findIndex(card => card.requiredText || (!card.sources.length && card.audio === text))
+    const required = placed >= 0 ? cards[placed] : {}
+    const fixed = {...required, video: required.video || 'Proposed VO', audio: text,
+      sources: [], unresolved: false, requiredText: true, tags: required.tags || []}
+    const result = cards.flatMap((card, index) => index === placed ? [fixed] :
+      card.requiredText || (!card.sources.length && card.audio === text) ? [] : [card])
+    if (placed < 0) result.push(fixed)
+    return {cards: result, appended: placed < 0}
   }
   function validSpeakerGroup(line) {
     return typeof line.speaker_group === 'string' && line.speaker_group.length <= 64 &&
@@ -351,6 +375,7 @@
   }
 
   function spliceNotation(before, after, transcript, media, excludedKeys) {
+    if (before.untimed || after.untimed) return
     const gap = after.start - before.end
     if (before.sourceKey === after.sourceKey && gap >= -.03) {
       if (gap <= .03) return
@@ -459,7 +484,7 @@
     speakerIdentity, speakerRuleKey, speakerReviewLines, speakerPassageAt, introductionNames,
     hasWordTimings, draftSources, resolveDraftAudio, parseSelects, parseDuration,
     inputDuration, subtractRanges, audibleRanges, auditionWindow, timedWords, cutWords,
-    sourceTimecode, scriptAudioRuns, scriptAnnotations, transcriptionRange}
+    sourceTimecode, scriptAudioRuns, scriptAnnotations, transcriptionRange, requiredScriptDraft}
   root.StoryloomModel = api
   if (typeof module !== 'undefined') module.exports = api
 })(globalThis)

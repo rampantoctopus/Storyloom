@@ -22,6 +22,7 @@ class Passage(BaseModel):
     start: float
     end: float
     words: Optional[list[Word]] = None
+    untimed: bool = False
 
 
 class Strike(BaseModel):
@@ -43,12 +44,14 @@ class Card(BaseModel):
     unresolved: Optional[bool] = None
     cuts: Optional[list[Cut]] = None
     paperStrikes: Optional[list[Strike]] = None
+    requiredText: bool = False
 
 
 class TimelineDraft(BaseModel):
     cards: list[Card]
     lines: list[Passage] = Field(default_factory=list)
     clip_ids: Optional[dict[str, str]] = None
+    transcript_only_keys: set[str] = Field(default_factory=set)
 
 
 def word_key(text):
@@ -142,10 +145,15 @@ def timeline_from_draft(draft):
         flagged += len(review)
         applied += count
         steps = []
-        if not card.sources:
-            steps.append(TimelineStep(cue=card.video or card.audio or "Unrecorded cue",
-                                      seconds=card.seconds or 0))
+        text_only = card.sources and all(
+            passage.untimed or passage.sourceKey in draft.transcript_only_keys for passage in card.sources)
+        if not card.sources or text_only:
+            label = "Transcript only" if text_only else card.video or ("Proposed VO" if card.requiredText else card.audio or "Insert scene")
+            cue = f"{label}\n{card.audio}" if (text_only or card.requiredText) and card.audio else label
+            steps.append(TimelineStep(cue=cue, seconds=card.seconds or 0))
         for span_index, passage in enumerate(card.sources):
+            if passage.untimed or passage.sourceKey in draft.transcript_only_keys:
+                continue
             if not passage.sourceKey or not (isfinite(passage.start) and isfinite(passage.end)
                     and 0 <= passage.start <= passage.end):
                 raise ValueError(f"Card {index} has an invalid source range.")

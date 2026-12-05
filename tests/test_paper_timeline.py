@@ -44,3 +44,21 @@ def test_legacy_draft_resolves_saved_transcript_and_flags_only_untimed_partial_w
     assert (applied, flagged) == (1, 1)
     assert steps[0].end == .1 and steps[1].start == .43
     assert "“eal”" in steps[0].paper_edit
+
+
+def test_transcript_only_and_required_text_are_cues_alongside_linked_video():
+    recorded = dict(video="", audio=passage()["text"], sources=[passage()])
+    external = dict(video="Interview", audio="Outside caption.", sources=[
+        dict(sourceKey="outside", text="Outside caption.", start=3, end=4),
+    ])
+    plain = dict(video="Interview", audio="Plain text.", sources=[
+        dict(sourceKey="test", text="Plain text.", start=0, end=0, untimed=True),
+    ])
+    exact = "Keep the first paragraph.\n\nAnd the second."
+    scripted = dict(video="Proposed VO", audio=exact, sources=[], requiredText=True)
+    steps, _, _ = timeline_from_draft(TimelineDraft(
+        cards=[external, recorded, plain, scripted], transcript_only_keys={"outside"}))
+    assert [step.clip_id for step in steps] == [None, "test", None, None]
+    assert steps[0].cue == "Transcript only\nOutside caption."
+    assert steps[2].cue == "Transcript only\nPlain text."
+    assert steps[3].cue == "Proposed VO\n" + exact

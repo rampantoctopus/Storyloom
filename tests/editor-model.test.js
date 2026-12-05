@@ -219,3 +219,31 @@ test('speaker cutoff leaves original passages accessible and playhead selects a 
   assert.equal(speakerPassageAt(transcript, 2), chatter)
   assert.equal(speakerPassageAt(transcript, 86), undefined)
 })
+
+test('outside transcripts work as timed captions or untimed text without a media source', () => {
+  const {readTranscript} = require('../backend/editor-model.js')
+  const captions = readTranscript('1\n00:00:02,250 --> 00:00:04,000\nExternal caption.','outside.srt')
+  assert.equal(captions.passages[0].start, 2.25)
+  assert.equal(captions.passages[0].end, 4)
+  const vtt = readTranscript('WEBVTT\n\n00:06.000 --> 00:07.000\n<v Guest>Named passage</v>','outside.vtt')
+  assert.equal(vtt.passages[0].speaker, 'Guest')
+  const plain = readTranscript('Speaker Name: Interview answer.\n\nAnother passage.', 'outside.txt')
+  assert.deepEqual(plain.passages.map(({text,speaker,untimed,start,end}) => ({text,speaker,untimed,start,end})), [
+    {text:'Interview answer.',speaker:'Speaker Name',untimed:true,start:0,end:0},
+    {text:'Another passage.',speaker:'',untimed:true,start:0,end:0},
+  ])
+  assert.throws(() => readTranscript('1\n00:00:02,250 --> 00:00:04,000\nClip mismatch.','outside.srt',{duration:3}), /outside/)
+})
+
+test('required scripted text is inserted once and preserves exact wording and line breaks', () => {
+  const {requiredScriptDraft} = require('../backend/editor-model.js')
+  const exact = '  Keep this wording.\n\nKeep this paragraph, too.  '
+  const cited = {video:'Bite',audio:'Quoted source.',sources:[{}]}
+  const marker = {requiredText:true,video:'Over titles',audio:'Changed wording!',sources:[],seconds:4}
+  const placed = requiredScriptDraft([cited,marker,marker], exact)
+  assert.equal(placed.appended,false)
+  assert.deepEqual(placed.cards.map(card => card.audio),[cited.audio,exact])
+  assert.equal(placed.cards[1].video,'Over titles')
+  assert.equal(placed.cards[1].seconds,4)
+  assert.equal(requiredScriptDraft([cited],exact).cards[1].audio,exact)
+})

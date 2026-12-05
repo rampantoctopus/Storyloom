@@ -44,7 +44,7 @@ final class Review: ObservableObject {
             projectURL = url
             title = url.deletingPathExtension().lastPathComponent
             if title.hasSuffix(".project") { title.removeLast(".project".count) }
-            let offline = opened.sources.filter { !$0.online }.count
+            let offline = opened.sources.filter { !$0.online && $0.transcriptOnly != true }.count
             status = offline == 0 ? "Project opened." : "\(offline) offline sources. Relink them in Sources."
         } catch {
             status = error.localizedDescription
@@ -271,7 +271,7 @@ struct ReviewView: View {
                                     .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(source.name).lineLimit(2)
-                                    Text(online ? source.frameRateLabel : "Offline")
+                                    Text(online ? source.frameRateLabel : source.transcriptOnly == true ? "Transcript only" : "Offline")
                                         .help(source.frame_rate + " fps")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
@@ -282,7 +282,8 @@ struct ReviewView: View {
                                 } label: {
                                     Image(systemName: "link")
                                 }
-                                .help("Relink \(source.name)")
+                                .disabled(source.transcriptOnly == true)
+                                .help(source.transcriptOnly == true ? "Link video in the Sources workspace" : "Relink \(source.name)")
                                 .accessibilityLabel("Relink \(source.name)")
                             }
                         }

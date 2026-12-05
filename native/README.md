@@ -14,6 +14,14 @@ The app starts and stops its own Python backend on a private loopback port. The 
 
 The build uses the workspace’s `.venv/bin/python` by default. Set `STORYLOOM_PYTHON` at build time to use another interpreter with the packages in `backend/requirements.txt`. This development build uses the installed FFmpeg and FFprobe for media, and bundles NVIDIA NeMo Speech and two Nemotron models for transcription. The first build downloads the pinned runtime and about 810 MiB of model weights into the workspace build folder. The default paths are defined in `backend/standalone.py`. Timeline XML export requires a common frame rate across the used sources.
 
+## Outside transcripts and required script text
+
+Choose **Import transcript** in Sources to add a standalone plain-text, SRT, WebVTT, or Storyloom transcript. For a clip you already added, use **Import into selected source**. Caption timestamps are relative to the start of the clip. A plain-text transcript uses one passage per nonblank line and can include speaker labels in the form `Name: dialogue`.
+
+For a transcript imported on its own, **Link video** attaches the matching footage whenever you have it. Timed captions can then be auditioned and cut at their saved boundaries. Plain-text passages support story discovery, drafting, and script export. They remain transcript-only until you have a timed version.
+
+In the **Deliverable brief**, paste exact wording into **Required scripted text**. Drafting adds the original block once, even if the AI returns different wording or omits it. Use **Add to current script** to place the text yourself. To update that wording, edit the brief and apply it again. Required cards can be moved and given picture notes.
+
 ## AI workflow
 
 - **Local model** connects to an OpenAI-compatible chat completions API. Enter the API base URL and its exact model ID. For a remote model host, use that machine’s reachable LAN address and API port. Use **Test model connection** before sending any transcript. An optional bearer key stays in the open app session.
